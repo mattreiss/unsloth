@@ -16,6 +16,7 @@ import {
   AiTranslateIcon,
   MaskTheater02Icon,
   ActivityIcon,
+  WorkflowCircle05Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
@@ -54,6 +55,7 @@ const ITEM_META: Record<
   characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
   assistants: { icon: AssistantIcon, labelKey: "shell.navigation.assistants" },
   monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
+  workflows: { icon: WorkflowCircle05Icon, labelKey: "shell.navigation.workflows" },
 };
 
 function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {

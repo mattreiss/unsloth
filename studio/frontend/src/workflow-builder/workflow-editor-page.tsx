@@ -8,6 +8,7 @@ import {
   BackgroundVariant,
   Panel,
   ReactFlow,
+  ReactFlowProvider,
   applyEdgeChanges,
   applyNodeChanges,
   useReactFlow,
@@ -71,6 +72,14 @@ function newNodeId(): string {
 }
 
 export function WorkflowEditorPage({ workflowId }: { workflowId: string }) {
+  return (
+    <ReactFlowProvider>
+      <WorkflowEditor workflowId={workflowId} />
+    </ReactFlowProvider>
+  );
+}
+
+function WorkflowEditor({ workflowId }: { workflowId: string }) {
   const navigate = useNavigate();
   const [name, setName] = useState("Workflow");
   const [nodes, setNodes] = useState<WorkflowFlowNode[]>([]);
@@ -126,7 +135,7 @@ export function WorkflowEditorPage({ workflowId }: { workflowId: string }) {
 
   const onNodesChange = useCallback(
     (changes: NodeChange<WorkflowFlowNode>[]) =>
-      setNodes((current) => applyNodeChanges(changes, current) as WorkflowFlowNode[]),
+      setNodes((current) => applyNodeChanges<WorkflowFlowNode>(changes, current)),
     [],
   );
   const onEdgesChange = useCallback(
@@ -193,15 +202,16 @@ export function WorkflowEditorPage({ workflowId }: { workflowId: string }) {
     (patches: GraphPatch[]) => {
       for (const patch of patches) {
         if (patch.op === "add_node" && patch.node_type) {
+          const nodeType = patch.node_type;
           const id = patch.node_id ?? newNodeId();
           setNodes((current) => [
             ...current,
             {
               id,
-              type: patch.node_type,
+              type: nodeType,
               position: patch.position ?? { x: 120, y: 120 },
               data: {
-                ...defaultData(patch.node_type),
+                ...defaultData(nodeType),
                 model_id: patch.model_id ?? null,
                 params: patch.params ?? {},
                 prompt: patch.prompt ?? "",
@@ -237,11 +247,13 @@ export function WorkflowEditorPage({ workflowId }: { workflowId: string }) {
           patch.target &&
           canConnect(patch.source_handle ?? null, patch.target_handle ?? null)
         ) {
+          const source = patch.source;
+          const target = patch.target;
           setEdges((current) => {
             const exists = current.some(
               (edge) =>
-                edge.source === patch.source &&
-                edge.target === patch.target &&
+                edge.source === source &&
+                edge.target === target &&
                 edge.sourceHandle === (patch.source_handle ?? null) &&
                 edge.targetHandle === (patch.target_handle ?? null),
             );
@@ -250,8 +262,8 @@ export function WorkflowEditorPage({ workflowId }: { workflowId: string }) {
               ...current,
               {
                 id: `e${Date.now().toString(36)}${current.length}`,
-                source: patch.source,
-                target: patch.target,
+                source,
+                target,
                 sourceHandle: patch.source_handle ?? null,
                 targetHandle: patch.target_handle ?? null,
                 type: "smoothstep",
@@ -313,7 +325,7 @@ export function WorkflowEditorPage({ workflowId }: { workflowId: string }) {
     <NodeContext.Provider value={nodeContext}>
       <div className="flex h-full w-full">
         <div className="relative min-w-0 flex-1">
-          <ReactFlow
+          <ReactFlow<WorkflowFlowNode, WorkflowFlowEdge>
             nodes={nodes}
             edges={animatedEdges}
             nodeTypes={NODE_TYPES}

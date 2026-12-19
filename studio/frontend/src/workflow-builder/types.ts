@@ -24,7 +24,7 @@ export interface NodeRunState {
   loading_model: string | null;
 }
 
-export interface WorkflowNodeData {
+export interface WorkflowNodeData extends Record<string, unknown> {
   node_type: WorkflowNodeType;
   model_id: string | null;
   params: Record<string, unknown>;
