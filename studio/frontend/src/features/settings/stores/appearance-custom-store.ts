@@ -102,6 +102,8 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "monitor",
   // Appended unpinned like the rows above, so saved layouts keep their order.
   "assistants",
+  // Workflow Builder: appended unpinned at the very end.
+  "workflows",
 ] as const;
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
@@ -151,6 +153,7 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   characters: false,
   monitor: false,
   assistants: false,
+  workflows: false,
 };
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an

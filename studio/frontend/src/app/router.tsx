@@ -24,6 +24,8 @@ import { Route as libraryRoute } from "./routes/library";
 import { Route as tasksRoute } from "./routes/tasks";
 import { Route as translateRoute } from "./routes/translate";
 import { Route as assistantsRoute } from "./routes/assistants";
+import { Route as workflowsRoute } from "./routes/workflows";
+import { Route as workflowEditorRoute } from "./routes/workflows.$workflowId";
 import { Route as charactersRoute } from "./routes/characters";
 import { Route as characterRoute } from "./routes/characters.$characterId";
 import { Route as characterEditRoute } from "./routes/characters.$characterId.edit";
@@ -46,6 +48,8 @@ const routeTree = rootRoute.addChildren([
   translateRoute,
   charactersRoute,
   assistantsRoute,
+  workflowsRoute,
+  workflowEditorRoute,
   characterRoute,
   characterEditRoute,
   assistantSettingsRoute,

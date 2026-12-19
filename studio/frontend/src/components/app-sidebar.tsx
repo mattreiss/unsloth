@@ -149,6 +149,7 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
+  WorkflowCircle05Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -3870,6 +3871,20 @@ export function AppSidebar() {
           </span>
         </button>
       ),
+    },
+    workflows: {
+      icon: WorkflowCircle05Icon,
+      label: "Workflows",
+      active:
+        pathname === "/workflows" || pathname.startsWith("/workflows/"),
+      onClick: () => {
+        navigateFromRow({ to: "/workflows" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/workflows" }));
+      },
+      className: "group/workflows-item relative",
     },
   };
   const navRowPinned = (item: SidebarNavItemPref) =>
