@@ -103,8 +103,30 @@ async def run_workflow(
     workflow_id: str, current_subject: str = Depends(get_current_subject)
 ):
     record = await store.get_workflow(workflow_id)
+    errors = _validate_runnable(record)
+    if errors:
+        raise HTTPException(status_code = 422, detail = "; ".join(errors))
     run_id = engine.start_run(workflow_id, record, current_subject)
     return RunWorkflowResponse(run_id = run_id)
+
+
+def _validate_runnable(record) -> list[str]:
+    """Reject runs that would fail halfway: every node needs a model and a prompt."""
+    if not record.nodes:
+        return ["Workflow has no nodes"]
+    errors: list[str] = []
+    for index, node in enumerate(record.nodes):
+        label = f"{node.type} node #{index + 1}"
+        if not node.data.model_id:
+            errors.append(f"{label} has no model selected")
+        prompt_handle = "text" if node.type == "audio" else "prompt"
+        has_prompt = bool((node.data.prompt or "").strip()) or any(
+            edge.target == node.id and edge.targetHandle == prompt_handle
+            for edge in record.edges
+        )
+        if not has_prompt:
+            errors.append(f"{label} has no prompt or script")
+    return errors
 
 
 @router.post("/{workflow_id}/cancel")

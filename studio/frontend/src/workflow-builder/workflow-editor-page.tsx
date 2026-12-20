@@ -14,12 +14,14 @@ import {
   useReactFlow,
   type Connection,
   type EdgeChange,
+  type FinalConnectionState,
+  type OnConnectStartParams,
   type NodeChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
 import { Button } from "@/components/ui/button";
@@ -28,7 +30,18 @@ import { cn } from "@/lib/utils";
 
 import { AgentDrawer } from "./agent-drawer";
 import { getCatalog, getWorkflow, saveWorkflow } from "./api";
-import { NODE_TYPE_META, canConnect } from "./nodes/shared";
+import {
+  NODE_TYPE_META,
+  OUTPUT_HANDLES,
+  allPossiblePorts,
+  canConnect,
+  compatibleNodeTypes,
+  inputPortsFor,
+  kindsCompatible,
+  nodeAcceptsKind,
+  outputPortKind,
+  type PortKind,
+} from "./nodes/shared";
 import { NodeContext } from "./nodes/node-context";
 import { LanguageNode } from "./nodes/language-node";
 import { ImageNode } from "./nodes/image-node";
@@ -71,6 +84,58 @@ function newNodeId(): string {
   return `n${Date.now().toString(36)}${nodeCounter}`;
 }
 
+/** Catalog kind for each node type (language nodes use the "llm" catalog). */
+const CATALOG_KIND: Record<WorkflowNodeType, CatalogEntry["kind"]> = {
+  language: "llm",
+  image: "image",
+  video: "video",
+  audio: "audio",
+};
+
+function capsFor(
+  catalog: CatalogEntry[],
+  node: WorkflowFlowNode,
+): Record<string, unknown> {
+  if (!node.data.model_id) return {};
+  const entry = catalog.find(
+    (item) => item.kind === CATALOG_KIND[node.type] && item.id === node.data.model_id,
+  );
+  return (entry?.capabilities ?? {}) as Record<string, unknown>;
+}
+
+/** Input handle that carries each node type's primary text. */
+const PROMPT_HANDLE: Record<WorkflowNodeType, string> = {
+  language: "prompt",
+  image: "prompt",
+  video: "prompt",
+  audio: "text",
+};
+
+/** Pre-flight checks so an invalid graph never starts a half-finished run. */
+function validateWorkflow(nodes: WorkflowFlowNode[], edges: WorkflowFlowEdge[]): string[] {
+  if (nodes.length === 0) return ["Add at least one node before running."];
+  const errors: string[] = [];
+  nodes.forEach((node, index) => {
+    const label = `${NODE_TYPE_META[node.type].label} #${index + 1}`;
+    if (!node.data.model_id) {
+      errors.push(`${label} has no model selected — pick one before running.`);
+    }
+    const hasPromptInput = edges.some(
+      (edge) => edge.target === node.id && edge.targetHandle === PROMPT_HANDLE[node.type],
+    );
+    // Convert / Separate / Transcribe take audio only, no text.
+    const textFreeAudio =
+      node.type === "audio" &&
+      ["convert", "separate", "transcribe"].includes(node.data.params?.workflow as string);
+    if (!textFreeAudio && !node.data.prompt?.trim() && !hasPromptInput) {
+      errors.push(
+        `${label} has no prompt — type one, or connect a Text output to its prompt port.`,
+      );
+    }
+  });
+  return errors;
+}
+
 export function WorkflowEditorPage({ workflowId }: { workflowId: string }) {
   return (
     <ReactFlowProvider>
@@ -90,6 +155,22 @@ function WorkflowEditor({ workflowId }: { workflowId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [agentOpen, setAgentOpen] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [connectDrag, setConnectDrag] = useState<{
+    kind: PortKind;
+    nodeId: string;
+    handleId: string;
+    direction: "source" | "target";
+  } | null>(null);
+  const connectDragRef = useRef<typeof connectDrag>(null);
+  const [quickAdd, setQuickAdd] = useState<{
+    x: number;
+    y: number;
+    kind: PortKind;
+    nodeId: string;
+    handleId: string;
+    direction: "source" | "target";
+  } | null>(null);
+  const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const { screenToFlowPosition } = useReactFlow();
 
   useEffect(() => {
@@ -131,7 +212,29 @@ function WorkflowEditor({ workflowId }: { workflowId: string }) {
     [],
   );
 
-  const nodeContext = useMemo(() => ({ catalog, updateNodeData }), [catalog, updateNodeData]);
+  // While a connection drag is in flight, highlight nodes that can complete it.
+  const highlightedIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!connectDrag) return ids;
+    for (const node of nodes) {
+      if (node.id === connectDrag.nodeId) continue;
+      if (connectDrag.direction === "source") {
+        if (nodeAcceptsKind(node.type, capsFor(catalog, node), connectDrag.kind)) {
+          ids.add(node.id);
+        }
+      } else if (
+        OUTPUT_HANDLES[node.type].some((port) => kindsCompatible(port.kind, connectDrag.kind))
+      ) {
+        ids.add(node.id);
+      }
+    }
+    return ids;
+  }, [catalog, connectDrag, nodes]);
+
+  const nodeContext = useMemo(
+    () => ({ catalog, updateNodeData, highlightedIds }),
+    [catalog, updateNodeData, highlightedIds],
+  );
 
   const onNodesChange = useCallback(
     (changes: NodeChange<WorkflowFlowNode>[]) =>
@@ -161,6 +264,66 @@ function WorkflowEditor({ workflowId }: { workflowId: string }) {
     [],
   );
 
+  const onConnectStart = useCallback(
+    (_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
+      setQuickAdd(null);
+      if (!params.nodeId || !params.handleId || !params.handleType) {
+        connectDragRef.current = null;
+        setConnectDrag(null);
+        return;
+      }
+      const node = nodes.find((item) => item.id === params.nodeId);
+      if (!node) return;
+      let kind: PortKind | null = null;
+      if (params.handleType === "source") {
+        kind = outputPortKind(node.type, params.handleId);
+      } else {
+        kind =
+          inputPortsFor(
+            node.type,
+            capsFor(catalog, node),
+            undefined,
+            node.data.params?.workflow as string | undefined,
+          ).find(
+            (port) => port.id === params.handleId,
+          )?.kind ?? null;
+      }
+      const drag = kind
+        ? {
+            kind,
+            nodeId: node.id,
+            handleId: params.handleId,
+            direction: params.handleType as "source" | "target",
+          }
+        : null;
+      connectDragRef.current = drag;
+      setConnectDrag(drag);
+    },
+    [catalog, nodes],
+  );
+
+  const onConnectEnd = useCallback(
+    (event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => {
+      const drag = connectDragRef.current;
+      connectDragRef.current = null;
+      setConnectDrag(null);
+      if (!drag) return;
+      if (connectionState.to !== null) return;
+      const target = event.target as Element | null;
+      if (!target?.closest(".react-flow__pane")) return;
+      const point = "changedTouches" in event ? event.changedTouches[0] : event;
+      setQuickAdd({
+        x: point.clientX,
+        y: point.clientY,
+        kind: drag.kind,
+        nodeId: drag.nodeId,
+        handleId: drag.handleId,
+        direction: drag.direction,
+      });
+    },
+    [],
+  );
+
   const addNode = useCallback(
     (nodeType: WorkflowNodeType, position?: { x: number; y: number }) => {
       const id = newNodeId();
@@ -173,9 +336,71 @@ function WorkflowEditor({ workflowId }: { workflowId: string }) {
           data: defaultData(nodeType),
         },
       ]);
+      return id;
     },
     [],
   );
+
+  /** Add a node from the quick-add menu and wire it to the dragged port. */
+  const quickAddNode = (nodeType: WorkflowNodeType, menu: NonNullable<typeof quickAdd>) => {
+    const id = addNode(nodeType, screenToFlowPosition({ x: menu.x, y: menu.y }));
+    let source: string | null = null;
+    let sourceHandle: string | null = null;
+    let target: string | null = null;
+    let targetHandle: string | null = null;
+    if (menu.direction === "source") {
+      // Search every port the new node can expose (video frames/references,
+      // audio workflows); useDynamicPorts prunes if a later model excludes it.
+      const ports = allPossiblePorts(nodeType);
+      const port =
+        ports.find((item) => item.kind === menu.kind) ??
+        ports.find((item) => kindsCompatible(menu.kind, item.kind));
+      if (port) {
+        source = menu.nodeId;
+        sourceHandle = menu.handleId;
+        target = id;
+        targetHandle = port.id;
+      }
+    } else {
+      const port = OUTPUT_HANDLES[nodeType].find((item) =>
+        kindsCompatible(item.kind, menu.kind),
+      );
+      if (port) {
+        source = id;
+        sourceHandle = port.id;
+        target = menu.nodeId;
+        targetHandle = menu.handleId;
+      }
+    }
+    if (source && target && sourceHandle && targetHandle && canConnect(sourceHandle, targetHandle)) {
+      setEdges((current) => [
+        ...current,
+        {
+          id: `e${Date.now().toString(36)}${current.length}`,
+          source,
+          target,
+          sourceHandle,
+          targetHandle,
+          type: "smoothstep",
+        },
+      ]);
+    }
+    setQuickAdd(null);
+  };
+
+  const handleRun = () => {
+    const errors = validateWorkflow(nodes, edges);
+    if (errors.length > 0) {
+      setValidationErrors(errors);
+      return;
+    }
+    setValidationErrors([]);
+    void run.start();
+  };
+
+  useEffect(() => {
+    setValidationErrors([]);
+  }, [edges, nodes]);
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
@@ -332,6 +557,9 @@ function WorkflowEditor({ workflowId }: { workflowId: string }) {
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
+            onConnectStart={onConnectStart}
+            onConnectEnd={onConnectEnd}
+            onPaneClick={() => setQuickAdd(null)}
             onDrop={onDrop}
             onDragOver={(event) => {
               event.preventDefault();
@@ -365,7 +593,7 @@ function WorkflowEditor({ workflowId }: { workflowId: string }) {
               <Button size="sm" variant="outline" onClick={() => void save()} disabled={saveState === "saving"}>
                 {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved ✓" : "Save"}
               </Button>
-              <Button size="sm" onClick={() => void run.start()} disabled={run.isExecuting}>
+              <Button size="sm" onClick={handleRun} disabled={run.isExecuting}>
                 Run
               </Button>
               <Button
@@ -412,8 +640,77 @@ function WorkflowEditor({ workflowId }: { workflowId: string }) {
                 </button>
               ))}
             </Panel>
+            {(validationErrors.length > 0 || run.runError) && (
+              <Panel position="top-center" className="w-96 max-w-[calc(100vw-2rem)]">
+                <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-xs shadow-lg">
+                  <p className="font-semibold text-destructive">
+                    {validationErrors.length > 0
+                      ? "Fix these before running"
+                      : "Run failed to start"}
+                  </p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {validationErrors.map((error) => (
+                      <li key={error}>{error}</li>
+                    ))}
+                    {run.runError && <li>{run.runError}</li>}
+                  </ul>
+                  <button
+                    type="button"
+                    className="mt-2 text-destructive underline underline-offset-2"
+                    onClick={() => {
+                      setValidationErrors([]);
+                      run.clearRunError();
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </Panel>
+            )}
           </ReactFlow>
         </div>
+        {quickAdd && (
+          <>
+            <button
+              type="button"
+              className="fixed inset-0 z-40 cursor-default"
+              aria-label="Close"
+              onClick={() => setQuickAdd(null)}
+            />
+            <div
+              className="fixed z-50 w-48 rounded-lg border border-border bg-card p-1 shadow-lg"
+              style={{ left: quickAdd.x, top: quickAdd.y }}
+            >
+              <p className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                {quickAdd.direction === "source" ? "Add node for" : "Connect from"}{" "}
+                {quickAdd.kind}
+              </p>
+              {(quickAdd.direction === "source"
+                ? compatibleNodeTypes(quickAdd.kind)
+                : (Object.keys(NODE_TYPES) as WorkflowNodeType[]).filter((nodeType) =>
+                    OUTPUT_HANDLES[nodeType].some((port) =>
+                      kindsCompatible(port.kind, quickAdd.kind),
+                    ),
+                  )
+              ).map((nodeType) => (
+                <button
+                  key={nodeType}
+                  type="button"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent"
+                  onClick={() => {
+                    quickAddNode(nodeType, quickAdd);
+                  }}
+                >
+                  <HugeiconsIcon
+                    icon={NODE_TYPE_META[nodeType].icon}
+                    className={cn("size-3.5", NODE_TYPE_META[nodeType].accent)}
+                  />
+                  {NODE_TYPE_META[nodeType].label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         {agentOpen && (
           <AgentDrawer
             workflowId={workflowId}

@@ -12,19 +12,14 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Handle, Position } from "@xyflow/react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { ModelSelector } from "@/features/model-picker/components/model-selector";
+import { VIDEO_GEN_TASKS } from "@/features/model-picker/components/model-selector/pickers";
 import { cn } from "@/lib/utils";
 
-import { fetchObjectUrl } from "../api";
+import { fetchObjectUrl, uploadFiles } from "../api";
 import type {
   CatalogEntry,
   NodeRunStatus,
@@ -45,11 +40,14 @@ export interface PortSpec {
 export const OUTPUT_HANDLES: Record<WorkflowNodeType, PortSpec[]> = {
   language: [
     { id: "text", label: "Text", kind: "text" },
-    { id: "items", label: "Text List", kind: "list" },
   ],
   image: [{ id: "images", label: "Images", kind: "image" }],
   video: [{ id: "videos", label: "Videos", kind: "video" }],
-  audio: [{ id: "audios", label: "Audio", kind: "audio" }],
+  // The audio node renders one of these at a time, depending on its workflow.
+  audio: [
+    { id: "audios", label: "Audio", kind: "audio" },
+    { id: "text", label: "Text", kind: "text" },
+  ],
 };
 
 export const BASE_INPUT_HANDLES: Record<WorkflowNodeType, PortSpec[]> = {
@@ -69,15 +67,18 @@ export const BASE_INPUT_HANDLES: Record<WorkflowNodeType, PortSpec[]> = {
 };
 
 /** Extra video input ports implied by the selected model's capabilities. */
-export function videoCapabilityPorts(capabilities: Record<string, unknown>): PortSpec[] {
+export function videoCapabilityPorts(
+  capabilities: Record<string, unknown>,
+  task?: "fl2va" | "ref2va",
+): PortSpec[] {
   const ports: PortSpec[] = [];
-  if (capabilities.first_frame) {
+  if (task !== "ref2va" && capabilities.first_frame) {
     ports.push({ id: "first_frame", label: "Start Frame", kind: "image" });
   }
-  if (capabilities.last_frame) {
+  if (task !== "ref2va" && capabilities.last_frame) {
     ports.push({ id: "last_frame", label: "End Frame", kind: "image" });
   }
-  if (capabilities.references) {
+  if (task !== "fl2va" && capabilities.references) {
     ports.push({ id: "reference_image", label: "Reference Image", kind: "image" });
   }
   return ports;
@@ -86,9 +87,76 @@ export function videoCapabilityPorts(capabilities: Record<string, unknown>): Por
 export function inputPortsFor(
   nodeType: WorkflowNodeType,
   capabilities: Record<string, unknown>,
+  task?: "fl2va" | "ref2va",
+  workflow?: string,
 ): PortSpec[] {
   if (nodeType === "video") {
-    return [...BASE_INPUT_HANDLES.video, ...videoCapabilityPorts(capabilities)];
+    return [...BASE_INPUT_HANDLES.video, ...videoCapabilityPorts(capabilities, task)];
+  }
+  if (nodeType === "audio") {
+    return audioPortsFor(workflow ?? "speak");
+  }
+  return BASE_INPUT_HANDLES[nodeType];
+}
+
+/** Input ports for an audio node, per Audio page workflow. */
+export function audioPortsFor(workflow: string): PortSpec[] {
+  switch (workflow) {
+    case "clone":
+      return [
+        { id: "text", label: "Text / Script", kind: "text" },
+        { id: "reference", label: "Reference Audio", kind: "audio" },
+      ];
+    case "edit":
+      return [
+        { id: "text", label: "Instructions", kind: "text" },
+        { id: "source", label: "Source Audio", kind: "audio" },
+      ];
+    case "convert":
+      return [
+        { id: "source", label: "Source Audio", kind: "audio" },
+        { id: "target", label: "Target Audio", kind: "audio" },
+      ];
+    case "music":
+      return [{ id: "text", label: "Prompt", kind: "text" }];
+    case "separate":
+    case "transcribe":
+      return [{ id: "source", label: "Source Audio", kind: "audio" }];
+    default: // speak
+      return [{ id: "text", label: "Text / Script", kind: "text" }];
+  }
+}
+
+/** The single output handle an audio node exposes for its workflow. */
+export function audioOutputPort(workflow: string): PortSpec {
+  return workflow === "transcribe"
+    ? { id: "text", label: "Text", kind: "text" }
+    : { id: "audios", label: "Audio", kind: "audio" };
+}
+
+/** Every port a node type can ever expose (video: all frame/reference variants).
+ * Used for quick-add menus and drag highlights before a model is chosen. */
+export function allPossiblePorts(nodeType: WorkflowNodeType): PortSpec[] {
+  if (nodeType === "video") {
+    return [
+      ...BASE_INPUT_HANDLES.video,
+      { id: "first_frame", label: "Start Frame", kind: "image" },
+      { id: "last_frame", label: "End Frame", kind: "image" },
+      { id: "reference_image", label: "Reference Image", kind: "image" },
+    ];
+  }
+  if (nodeType === "audio") {
+    const seen = new Set<string>();
+    const ports: PortSpec[] = [];
+    for (const workflow of ["speak", "clone", "edit", "convert", "music", "separate", "transcribe"]) {
+      for (const port of audioPortsFor(workflow)) {
+        if (!seen.has(port.id)) {
+          seen.add(port.id);
+          ports.push(port);
+        }
+      }
+    }
+    return ports;
   }
   return BASE_INPUT_HANDLES[nodeType];
 }
@@ -98,12 +166,65 @@ export function canConnect(sourceHandle: string | null, targetHandle: string | n
   const source = sourceHandle ?? "text";
   const target = targetHandle ?? "prompt";
   if (target === "file") return true;
-  if (target === "prompt" || target === "text") return source === "text" || source === "items";
-  if (target === "reference_audio") return source === "audios";
+  if (target === "prompt" || target === "text") return source === "text";
+  if (target === "reference" || target === "source" || target === "target") {
+    return source === "audios";
+  }
   if (target === "reference_image" || target === "first_frame" || target === "last_frame") {
     return source === "images" || source === "videos";
   }
   return false;
+}
+
+/** Whether a value of `sourceKind` may flow into a port of `targetKind`. */
+export function kindsCompatible(sourceKind: PortKind, targetKind: PortKind): boolean {
+  if (targetKind === "any") return true;
+  if (targetKind === "text") return sourceKind === "text" || sourceKind === "list";
+  if (targetKind === "list") return sourceKind === "list";
+  if (targetKind === "image") return sourceKind === "image" || sourceKind === "video";
+  if (targetKind === "video") return sourceKind === "video";
+  if (targetKind === "audio") return sourceKind === "audio";
+  return false;
+}
+
+/** Kind of an output handle for a node type. */
+export function outputPortKind(nodeType: WorkflowNodeType, handleId: string): PortKind | null {
+  return OUTPUT_HANDLES[nodeType].find((port) => port.id === handleId)?.kind ?? null;
+}
+
+/** Whether a node (given its current model capabilities) accepts a dragged kind. */
+export function nodeAcceptsKind(
+  nodeType: WorkflowNodeType,
+  capabilities: Record<string, unknown>,
+  sourceKind: PortKind,
+): boolean {
+  // Unknown model (no capabilities yet): accept anything the node type can ever take.
+  const ports =
+    capabilities && Object.keys(capabilities).length > 0
+      ? inputPortsFor(nodeType, capabilities)
+      : allPossiblePorts(nodeType);
+  if (nodeType === "audio") {
+    // Any workflow's ports count for the highlight; the node itself gates by workflow.
+    const all: PortSpec[] = [];
+    for (const workflow of ["speak", "clone", "edit", "convert", "music", "separate", "transcribe"]) {
+      all.push(...audioPortsFor(workflow));
+    }
+    return all.some((port) => kindsCompatible(sourceKind, port.kind));
+  }
+  return ports.some((port) =>
+    kindsCompatible(sourceKind, port.kind),
+  );
+}
+
+/** Node types that can receive a dragged output kind (for the quick-add menu). */
+export function compatibleNodeTypes(sourceKind: PortKind): WorkflowNodeType[] {
+  const types: WorkflowNodeType[] = [];
+  for (const nodeType of Object.keys(BASE_INPUT_HANDLES) as WorkflowNodeType[]) {
+    if (allPossiblePorts(nodeType).some((port) => kindsCompatible(sourceKind, port.kind))) {
+      types.push(nodeType);
+    }
+  }
+  return types;
 }
 
 // ---------------------------------------------------------------- status visuals
@@ -186,9 +307,13 @@ export const NODE_TYPE_META: Record<
 
 export function NodeShell({
   data,
+  selected = false,
+  highlighted = false,
   children,
 }: {
   data: WorkflowNodeData;
+  selected?: boolean;
+  highlighted?: boolean;
   children: ReactNode;
 }) {
   const run = data.run;
@@ -199,6 +324,8 @@ export function NodeShell({
       className={cn(
         "w-72 rounded-xl border border-border bg-card text-card-foreground shadow-sm transition-shadow",
         meta.ring,
+        highlighted && "ring-2 ring-sky-400",
+        selected && "ring-2 ring-primary ring-offset-2 ring-offset-background",
         run.status === "running" && "animate-pulse [animation-duration:2.2s]",
       )}
     >
@@ -251,26 +378,31 @@ export function ModelSelect({
   disabled?: boolean;
 }) {
   const entries = useMemo(() => catalog.filter((entry) => entry.kind === kind), [catalog, kind]);
+  const models = useMemo(
+    () => entries.map((entry) => ({ id: entry.id, name: entry.display_name })),
+    [entries],
+  );
+  const supportedIds = useMemo(() => new Set(entries.map((entry) => entry.id)), [entries]);
+  const [open, setOpen] = useState(false);
+
   return (
-    <Select
-      value={value ?? undefined}
-      disabled={disabled}
-      onValueChange={(next) => onChange(next === "__none__" ? null : next)}
-    >
-      <SelectTrigger disabled={disabled} className="nodrag nowheel h-8 w-full text-xs">
-        <SelectValue placeholder={placeholder} />
-      </SelectTrigger>
-      <SelectContent className="nowheel max-h-64">
-        {entries.length === 0 && (
-          <div className="px-2 py-1.5 text-xs text-muted-foreground">No models available</div>
-        )}
-        {entries.map((entry) => (
-          <SelectItem key={entry.id} value={entry.id} className="text-xs">
-            {entry.display_name}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <div className="nodrag nowheel w-full" inert={disabled}>
+      <ModelSelector
+        models={models}
+        value={value ?? ""}
+        loaded={false}
+        loadedModelIdOverride=""
+        task={kind === "image" ? "text-to-image" : kind === "video" ? VIDEO_GEN_TASKS : kind === "audio" ? "text-to-speech" : undefined}
+        onValueChange={(id) => {
+          if (supportedIds.has(id)) onChange(id);
+        }}
+        rowFilter={(row) => supportedIds.has(row.id)}
+        placeholder={placeholder}
+        className="h-8 w-full rounded-md text-xs"
+        open={!disabled && open}
+        onOpenChange={setOpen}
+      />
+    </div>
   );
 }
 
@@ -378,39 +510,128 @@ export function OutputGallery({
 
 // ---------------------------------------------------------------- handles
 
-export function InputHandle({
-  port,
-  index,
-  total,
-}: {
-  port: PortSpec;
-  index: number;
-  total: number;
-}) {
-  const top = total === 1 ? 50 : 18 + (index * 64) / Math.max(1, total - 1);
+const HANDLE_CLASS = "!h-3 !w-3 !rounded-full !border !border-border";
+
+/**
+ * A row that owns its input handle: the handle is anchored to the row's vertical
+ * centre and straddles the node's left border, so it always lines up with the
+ * control it belongs to regardless of how tall the node grows.
+ */
+export function InputPortRow({ port, children }: { port: PortSpec; children: ReactNode }) {
   return (
-    <Handle
-      type="target"
-      id={port.id}
-      position={Position.Left}
-      style={{ top: `${Math.min(86, Math.max(14, top))}%` }}
-      className="!h-3 !w-3 !rounded-full !border !border-border !bg-muted"
-      title={port.label}
-    />
+    <div className="relative">
+      <Handle
+        type="target"
+        id={port.id}
+        position={Position.Left}
+        style={{ left: -16, top: "50%", transform: "translateY(-50%)" }}
+        className={cn(HANDLE_CLASS, "!bg-muted")}
+        title={port.label}
+      />
+      {children}
+    </div>
   );
 }
 
-export function OutputHandle({ port, index, total }: { port: PortSpec; index: number; total: number }) {
-  const top = total === 1 ? 50 : 30 + index * 34;
+/** A row that owns its output handle (label shown when the row has no control). */
+export function OutputPortRow({
+  port,
+  children,
+}: {
+  port: PortSpec;
+  children?: ReactNode;
+}) {
   return (
-    <Handle
-      type="source"
-      id={port.id}
-      position={Position.Right}
-      style={{ top: `${top}%` }}
-      className="!h-3 !w-3 !rounded-full !border !border-border !bg-emerald-400/80"
-      title={port.label}
-    />
+    <div className="relative">
+      <Handle
+        type="source"
+        id={port.id}
+        position={Position.Right}
+        style={{ right: -16, top: "50%", transform: "translateY(-50%)" }}
+        className={cn(HANDLE_CLASS, "!bg-emerald-400/80")}
+        title={port.label}
+      />
+      {children ?? (
+        <div className="flex justify-end">
+          {fieldLabel(port.label)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- file uploads
+
+/**
+ * A file picker that uploads to the library and stores the returned
+ * `upload:<id>` handle in a node param. Renders the picked file's name and a
+ * clear button once a file is attached.
+ */
+export function UploadField({
+  label,
+  value,
+  fileName,
+  accept,
+  onPick,
+  onClear,
+  hint,
+}: {
+  label: string;
+  value: string | null;
+  fileName: string | null;
+  accept?: string;
+  onPick: (handle: string, name: string) => void;
+  onClear: () => void;
+  hint?: ReactNode;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="nodrag nowheel flex flex-col gap-1">
+      <span className="flex items-center gap-1">
+        {fieldLabel(label)}
+        {hint}
+      </span>
+      {value ? (
+        <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1">
+          <span className="min-w-0 flex-1 truncate text-[11px]">{fileName ?? value}</span>
+          <button
+            type="button"
+            aria-label={`Clear ${label}`}
+            className="shrink-0 rounded px-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={onClear}
+          >
+            ✕
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          className="rounded-md border border-dashed border-border px-2 py-1 text-left text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          onClick={() => inputRef.current?.click()}
+        >
+          {busy ? "Uploading…" : "Choose file…"}
+        </button>
+      )}
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (!file) return;
+          setBusy(true);
+          uploadFiles([file])
+            .then((handles) => {
+              if (handles.length > 0) onPick(handles[0], file.name);
+            })
+            .finally(() => setBusy(false));
+        }}
+      />
+    </div>
   );
 }
 

@@ -90,6 +90,15 @@ export async function getCatalog(): Promise<CatalogEntry[]> {
   return jsonOrThrow<CatalogEntry[]>(response);
 }
 
+/** Upload files to the library and return their `upload:<id>` handles. */
+export async function uploadFiles(files: File[]): Promise<string[]> {
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  const response = await authFetch("/api/library/uploads", { method: "POST", body: form });
+  const body = await jsonOrThrow<{ ids: string[] }>(response);
+  return body.ids;
+}
+
 export async function runWorkflow(id: string): Promise<string> {
   const response = await authFetch(`/api/workflows/${id}/run`, { method: "POST" });
   const body = await jsonOrThrow<{ run_id: string }>(response);

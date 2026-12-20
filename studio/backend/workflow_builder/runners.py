@@ -23,8 +23,23 @@ def minimal_request(body: bytes = b"") -> Request:
     async def receive():
         return {"type": "http.request", "body": body, "more_body": False}
 
+    # Load paths read `request.app.state` (parallel-slot settings, ...); the real
+    # FastAPI app is importable via `main`, so carry it (fall back to a stub).
+    import sys
+    from types import SimpleNamespace
+
+    app = getattr(sys.modules.get("main"), "app", None) or SimpleNamespace(
+        state = SimpleNamespace()
+    )
     return Request(
-        scope = {"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b""},
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [],
+            "query_string": b"",
+            "app": app,
+        },
         receive = receive,
     )
 

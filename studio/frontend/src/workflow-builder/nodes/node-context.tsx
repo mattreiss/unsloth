@@ -10,6 +10,8 @@ import type { CatalogEntry, WorkflowNodeData } from "../types";
 export interface NodeContextValue {
   catalog: CatalogEntry[];
   updateNodeData: (nodeId: string, patch: Partial<WorkflowNodeData>) => void;
+  /** Nodes that accept the kind currently being dragged from a port. */
+  highlightedIds: Set<string>;
 }
 
 export const NodeContext = createContext<NodeContextValue | null>(null);

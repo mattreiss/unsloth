@@ -33,7 +33,7 @@ async def _llm_entries(current_subject: str) -> List[Dict[str, Any]]:
     for model in listing.models:
         if model.is_embedding or model.is_lora or model.is_decision or model.is_audio:
             continue
-        if model.model_type not in ("text", "vision"):
+        if model.model_type is not None and model.model_type not in ("text", "vision"):
             continue
         entries.append(
             {
@@ -54,6 +54,9 @@ async def _media_entries() -> List[Dict[str, Any]]:
         video_family_accepts_first_frame,
         video_family_accepts_last_frame,
     )
+    from core.inference.diffusion import _family_workflows
+    from core.inference.diffusion_conditioning import conditioning_capabilities
+    from core.inference.diffusion_families import _FAMILIES as IMAGE_FAMILIES
 
     try:
         media = await asyncio.to_thread(media_catalog_payload)
@@ -61,16 +64,30 @@ async def _media_entries() -> List[Dict[str, Any]]:
         logger.debug("workflow-builder: media catalog failed", exc_info = True)
         return []
     families = {family.name: family for family in VIDEO_FAMILIES}
+    image_families = {family.name: family for family in IMAGE_FAMILIES}
     entries: List[Dict[str, Any]] = []
     for row in media.models:
         if row.kind == "image":
+            capabilities: Dict[str, Any] = {}
+            image_family = image_families.get(row.family)
+            if image_family is not None:
+                try:
+                    workflows = _family_workflows(image_family)
+                    capabilities = {
+                        "workflows": workflows,
+                        "conditioning": conditioning_capabilities(image_family, workflows),
+                    }
+                except Exception:
+                    logger.debug(
+                        "workflow-builder: image capabilities failed for %s", row.id, exc_info = True
+                    )
             entries.append(
                 {
                     "id": row.id,
                     "kind": "image",
                     "display_name": row.display_name,
                     "is_vision": False,
-                    "capabilities": {},
+                    "capabilities": capabilities,
                 }
             )
             continue
@@ -115,7 +132,7 @@ async def _audio_entries() -> List[Dict[str, Any]]:
         return []
     entries: List[Dict[str, Any]] = []
     for row in audio.models:
-        if row.task != "tts":
+        if not row.workflows:
             continue
         entries.append(
             {
@@ -123,7 +140,7 @@ async def _audio_entries() -> List[Dict[str, Any]]:
                 "kind": "audio",
                 "display_name": row.display_name,
                 "is_vision": False,
-                "capabilities": {"clone": "clone" in row.workflows},
+                "capabilities": {"workflows": list(row.workflows), "task": row.task or ""},
             }
         )
     return entries

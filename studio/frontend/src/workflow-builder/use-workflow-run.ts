@@ -14,6 +14,9 @@ import { IDLE_RUN, type NodeRunState, type RunEvent, type WorkflowFlowNode } fro
 export interface WorkflowRunController {
   isExecuting: boolean;
   runId: string | null;
+  /** Terminal failure message (start rejected or `workflow_failed` event). */
+  runError: string | null;
+  clearRunError: () => void;
   start: () => Promise<void>;
   cancel: () => Promise<void>;
   /** Fold an event into the node list (used by the editor's event handler). */
@@ -39,6 +42,7 @@ export function useWorkflowRun(
 ): WorkflowRunController {
   const [isExecuting, setIsExecuting] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const finishRef = useRef(onFinish);
   finishRef.current = onFinish;
@@ -115,23 +119,31 @@ export function useWorkflowRun(
 
   const start = useCallback(async () => {
     if (isExecuting) return;
+    setRunError(null);
     unsubscribeRef.current?.();
-    const nextRunId = await runWorkflow(workflowId);
-    setRunId(nextRunId);
-    setIsExecuting(true);
-    unsubscribeRef.current = subscribeRunEvents(workflowId, nextRunId, (event) => {
-      setNodes((current) => applyEvent(current, event));
-      if (
-        event.type === "workflow_completed" ||
-        event.type === "workflow_failed" ||
-        event.type === "workflow_cancelled"
-      ) {
-        unsubscribeRef.current?.();
-        unsubscribeRef.current = null;
-        setIsExecuting(false);
-        finishRef.current?.();
-      }
-    });
+    try {
+      const nextRunId = await runWorkflow(workflowId);
+      setRunId(nextRunId);
+      setIsExecuting(true);
+      unsubscribeRef.current = subscribeRunEvents(workflowId, nextRunId, (event) => {
+        setNodes((current) => applyEvent(current, event));
+        if (event.type === "workflow_failed" && event.message) {
+          setRunError(event.message);
+        }
+        if (
+          event.type === "workflow_completed" ||
+          event.type === "workflow_failed" ||
+          event.type === "workflow_cancelled"
+        ) {
+          unsubscribeRef.current?.();
+          unsubscribeRef.current = null;
+          setIsExecuting(false);
+          finishRef.current?.();
+        }
+      });
+    } catch (error) {
+      setRunError(error instanceof Error ? error.message : "Failed to start the run");
+    }
   }, [applyEvent, isExecuting, setNodes, workflowId]);
 
   const cancel = useCallback(async () => {
@@ -146,5 +158,13 @@ export function useWorkflowRun(
     [],
   );
 
-  return { isExecuting, runId, start, cancel, applyEvent };
+  return {
+    isExecuting,
+    runId,
+    runError,
+    clearRunError: () => setRunError(null),
+    start,
+    cancel,
+    applyEvent,
+  };
 }

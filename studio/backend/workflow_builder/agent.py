@@ -30,12 +30,13 @@ Available operations (one per patch, in order):
 - {"op": "add_node", "node_id": "<new id>", "node_type": "...", "model_id": "...", "params": {...}, "prompt": "...", "position": {"x": n, "y": n}}
 - {"op": "update_node", "node_id": "<existing>", "model_id": "...", "params": {...}, "prompt": "..."}
 - {"op": "remove_node", "node_id": "<existing>"}
-- {"op": "connect_nodes", "source": "<node id>", "source_handle": "text|items|images|videos|audios", "target": "<node id>", "target_handle": "prompt|file|reference_image|first_frame|last_frame|reference_audio|text"}
+- {"op": "connect_nodes", "source": "<node id>", "source_handle": "text|images|videos|audios", "target": "<node id>", "target_handle": "prompt|file|reference_image|first_frame|last_frame|reference_audio|text"}
 - {"op": "disconnect_edge", "edge_id": "<existing edge id>"}
 
-Port compatibility: language outputs "text"/"items"; image outputs "images";
-video outputs "videos"; audio outputs "audios". Language prompt takes "text" or
-"items"; image prompt takes "text"; video prompt takes "text"; audio text takes "text".
+Port compatibility: every node has one output handle ("text", "images",
+"videos", "audios"). A language node's "text" output is a string, or a list
+of variations when its output_mode is "text_list" (downstream nodes iterate
+per item). Prompts take "text"; media ports take image/video outputs.
 Media ports (reference_image, first_frame, last_frame) take image/video outputs.
 
 Reply with ONLY a JSON object: {"summary": "<one short sentence of what you changed>", "patches": [...]}.
